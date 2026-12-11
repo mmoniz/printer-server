@@ -1,6 +1,6 @@
 ---
 name: pi-deployment
-description: Installing and running the label server on the Raspberry Pi, plus the hardware failure modes this setup is prone to. Use this whenever you touch scripts/install.sh, the systemd units, the udev rules, scripts/testprint.sh, or diagnose "nothing prints", "the Pi vanished from the network", "can't ssh into the Pi", "the printer stopped responding", or labels coming out misaligned. Read this before adding a runtime dependency — the Pi 2 constrains what can be installed.
+description: Installing and running the label server on the Raspberry Pi, plus the hardware failure modes this setup is prone to. Use this whenever you touch scripts/install.sh, the systemd units, the udev rules, scripts/testprint.sh, or diagnose "nothing prints", "the Pi vanished from the network", "can't ssh into the Pi", "the printer stopped responding", or labels coming out misaligned. Also read it before handing the user any command that runs `sudo` on the Pi over ssh (installing, updating, rebooting). Read this before adding a runtime dependency — the Pi 2 constrains what can be installed.
 ---
 <!-- component-paths: scripts/install.sh scripts/airprint.sh scripts/testprint.sh scripts/network-watchdog.sh scripts/network-watchdog.logrotate scripts/network-watchdog.service scripts/network-watchdog.timer scripts/wifi-powersave-off.service scripts/99-labelprinter.rules scripts/avahi-hostname-stability.conf scripts/labelserver.service scripts/availability.py scripts/headless-boot.sh tests/test_network_watchdog.py tests/test_service_config.py tests/test_dependencies.py tests/test_availability.py tests/test_headless_boot.py -->
 
@@ -111,6 +111,61 @@ network-availability --target 99        # exit 1 if the worst case misses it
 
 Baselines, to compare against: 2026-10-11 to 2026-12-10, 240 outages, 96.7%
 available (95.9% worst case); the 7 days to 2026-12-11, 96.3% (95.5% worst case).
+
+### Running commands on the Pi over ssh
+
+The Pi is `mike@label-printer-server.local` and the checkout is `~/printer-server`
+(confirmed 2026-12-11), so put both in the command. Never leave them as
+placeholders. Read-only commands need nothing special:
+`ssh mike@label-printer-server.local 'vcgencmd get_throttled'`.
+
+**`sudo` over a plain `ssh host '...'` fails.** ssh runs a remote command with no
+terminal, and sudo needs one to ask for a password: `sudo: a terminal is
+required to read the password`. It stopped
+`ssh mike@label-printer-server.local 'cd printer-server && git pull && sudo ./scripts/install.sh && sudo reboot'`
+on 2026-12-11. The `&&` meant nothing after it ran, so the install and the reboot
+never happened, but the `git pull` before it had. Don't hand the user a command
+of that form, and don't run one: you have no password, and you must not ask for
+one in chat or type one in.
+
+Use one of these two instead, and say that it will ask for the password.
+
+**A. Prompt once on the Mac and pass it to `sudo -S` (recommended).** One line, so
+it can be pasted or run as it stands:
+
+```bash
+printf 'sudo password on the Pi: '; read -rs PW; echo; ssh -n mike@label-printer-server.local 'cd printer-server && git pull' && printf '%s\n' "$PW" | ssh mike@label-printer-server.local "cd printer-server && sudo -S -p '' sh -c './scripts/install.sh && reboot'"; unset PW
+```
+
+- **It has to stay one line.** Pasted as several lines, the shell's `read` takes
+  the next line as the password.
+- **`read -rs` with no `-p`.** It works in bash and zsh. In zsh `read -p` reads
+  from a coprocess instead of printing a prompt, so the prompt is a separate
+  `printf`.
+- **The password never appears in arguments or shell history.** It sits in `PW`
+  for the length of the command, travels as stdin over the encrypted connection,
+  and `unset PW` drops it. `-p ''` stops sudo printing its own prompt.
+- **One `sudo` runs the install and the reboot,** so the password is read once and
+  nothing relies on a second `sudo` reusing it.
+- **`git pull` stays outside `sudo`,** so the checkout stays owned by `mike`.
+- **A wrong password stops it before the reboot.** The ssh session also ends when
+  `reboot` runs, so a closed-connection message and a non-zero exit are expected.
+
+**B. Type the password at sudo's own prompt.** `-t` gives the remote command a
+terminal, so sudo can ask. It's the simpler of the two and the password never
+enters a shell variable:
+
+```bash
+ssh -t mike@label-printer-server.local 'cd printer-server && git pull && sudo ./scripts/install.sh && sudo reboot'
+```
+
+After the reboot (about two minutes), confirm what the install changed. The boot
+target should read `multi-user.target`, and `network-availability` only exists
+once the install has run:
+
+```bash
+ssh mike@label-printer-server.local 'systemctl get-default; network-availability --days 1'
+```
 
 ### Verifying a fresh install
 
@@ -285,6 +340,14 @@ things went quiet.
 ## Decisions
 
 Newest first. Don't delete entries. When a decision is replaced, mark it superseded.
+
+### 2026-12-11 — Commands that need sudo on the Pi are handed over in a form that works
+
+- **Context:** The command given to apply the headless-boot change, `ssh ... 'git pull && sudo ./scripts/install.sh && sudo reboot'`, stopped at the first `sudo` with "a terminal is required to read the password". It had been handed over without checking that it could run non-interactively.
+- **Decision:** A command that needs `sudo` on the Pi uses pattern A (a local prompt piped to `sudo -S`, recommended) or pattern B (`ssh -t`), both documented under "Running commands on the Pi over ssh", with the host and path filled in. The pattern-A mechanics were tested in zsh and bash against stubbed `ssh`, `sudo`, `git` and `reboot`, including a wrong password stopping before the reboot.
+- **Why:** The failure is silent about its cause until you read the last line, and the `&&` chain left the Pi half-updated. A pattern that prompts for the password itself needs no terminal on the remote side, and the password stays out of arguments and shell history.
+- **Alternatives considered:** Passwordless sudo for `install.sh` or for everything, which gives a compromised LAN machine root on the Pi. Putting the password in the command line, which leaves it in shell history and the process list.
+- **Status:** active
 
 ### 2026-12-11 — Boot headless and measure availability; power and Ethernet deferred
 
