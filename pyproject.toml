@@ -2,7 +2,7 @@
 name = "printer-server"
 version = "0.0.0"  # not published; the app is deployed from a checkout (scripts/install.sh)
 description = "A home print server for 4x6 shipping labels on a Raspberry Pi"
-requires-python = ">=3.11"  # Raspberry Pi OS Bookworm ships 3.11; see the pi-deployment skill
+requires-python = ">=3.11"  # the oldest Python CI tests; the Pi runs 3.13.5 (see TD-2)
 # Keep in step with requirements.txt, which is what the Pi installs (it reuses
 # apt's numpy and Pillow). tests/test_dependencies.py enforces it.
 dependencies = [

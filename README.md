@@ -23,7 +23,7 @@ Everything stays on the LAN. No cloud, no port forwarding, no accounts.
 
 ## Installing on the Pi
 
-Raspberry Pi OS Lite (Bookworm, 32-bit) on a Pi 2, printer on USB:
+Raspberry Pi OS (Trixie, 32-bit; Lite or desktop, the installer boots to the console) on a Pi 2, printer on USB:
 
 ```bash
 git clone https://github.com/mmoniz/printer-server.git
