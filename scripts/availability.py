@@ -61,7 +61,9 @@ EXIT_USAGE = 2
 LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (.*)$")
 FAILURE = re.compile(r"^consecutive failures: (\d+)$")
 RECOVERY = re.compile(r"^gateway \S+ reachable again after ")
-REBOOT = re.compile(r"^ESCALATION: network still down after a restart attempt; rebooting")
+REBOOT = re.compile(
+    r"^ESCALATION: network still down after a restart attempt; rebooting"
+)
 
 ROTATION = re.compile(r"\.(\d+)(?:\.gz)?$")
 
@@ -152,12 +154,14 @@ def summarize(outages: Iterable[Outage], start: datetime, end: datetime) -> Summ
 
 def default_log_paths(directory: Path = LOG_DIR) -> list[Path]:
     """Every retained watchdog log, oldest rotation first."""
+
     def age_order(path: Path) -> int:
         rotation = ROTATION.search(path.name)
         return -int(rotation.group(1)) if rotation else 0
 
     found = [
-        p for p in directory.glob(f"{LOG_NAME}*")
+        p
+        for p in directory.glob(f"{LOG_NAME}*")
         if p.name == LOG_NAME or ROTATION.search(p.name)
     ]
     return sorted(found, key=age_order)
@@ -175,7 +179,9 @@ def plural(count: int, noun: str) -> str:
 
 def report(summary: Summary, start: datetime, end: datetime, target: float) -> str:
     days = (end - start).total_seconds() / SECONDS_PER_DAY
-    out = [f"Network availability, {start:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M} ({days:.1f} days)"]
+    out = [
+        f"Network availability, {start:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M} ({days:.1f} days)"
+    ]
     if summary.outages:
         out.append(
             f"  {plural(summary.outages, 'outage')} ({summary.reboots} ended in a reboot), "
@@ -194,7 +200,9 @@ def report(summary: Summary, start: datetime, end: datetime, target: float) -> s
 
 
 def weekly_lines(outages: list[Outage], start: datetime, end: datetime) -> list[str]:
-    monday = datetime.combine((start - timedelta(days=start.weekday())).date(), datetime.min.time())
+    monday = datetime.combine(
+        (start - timedelta(days=start.weekday())).date(), datetime.min.time()
+    )
     lines = []
     while monday < end:
         week_start = max(monday, start)
@@ -210,12 +218,33 @@ def weekly_lines(outages: list[Outage], start: datetime, end: datetime) -> list[
 
 
 def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Estimate network availability from the watchdog log.")
-    parser.add_argument("logs", nargs="*", type=Path, help=f"log files, oldest first (default: every {LOG_NAME}* in {LOG_DIR})")
-    parser.add_argument("--days", type=float, help="only the most recent N days (default: everything retained)")
-    parser.add_argument("--until", help=f"end of the window, as '{TIMESTAMP_FORMAT.replace('%', '')}' (default: now); for logs copied off the Pi")
-    parser.add_argument("--target", type=float, default=DEFAULT_TARGET_PERCENT, help="availability target in percent; exit 1 if the worst case misses it")
-    parser.add_argument("--weekly", action="store_true", help="add one line per ISO week")
+    parser = argparse.ArgumentParser(
+        description="Estimate network availability from the watchdog log."
+    )
+    parser.add_argument(
+        "logs",
+        nargs="*",
+        type=Path,
+        help=f"log files, oldest first (default: every {LOG_NAME}* in {LOG_DIR})",
+    )
+    parser.add_argument(
+        "--days",
+        type=float,
+        help="only the most recent N days (default: everything retained)",
+    )
+    parser.add_argument(
+        "--until",
+        help=f"end of the window, as '{TIMESTAMP_FORMAT.replace('%', '')}' (default: now); for logs copied off the Pi",
+    )
+    parser.add_argument(
+        "--target",
+        type=float,
+        default=DEFAULT_TARGET_PERCENT,
+        help="availability target in percent; exit 1 if the worst case misses it",
+    )
+    parser.add_argument(
+        "--weekly", action="store_true", help="add one line per ISO week"
+    )
     args = parser.parse_args(argv)
 
     paths = args.logs or default_log_paths()
@@ -225,7 +254,11 @@ def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
         print(f"no log files found: {names}", file=sys.stderr)
         return EXIT_USAGE
 
-    end = datetime.strptime(args.until, TIMESTAMP_FORMAT) if args.until else (now or datetime.now())
+    end = (
+        datetime.strptime(args.until, TIMESTAMP_FORMAT)
+        if args.until
+        else (now or datetime.now())
+    )
     lines = [line for path in paths for line in read_lines(path)]
     stamps = [m.group(1) for m in map(LINE.match, lines) if m]
     if args.days is not None:

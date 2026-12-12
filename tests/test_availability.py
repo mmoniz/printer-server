@@ -125,7 +125,8 @@ def test_summary_counts_downtime_against_the_whole_window():
     end = at("2026-12-08 00:00:00")
     summary = availability.summarize(outages, start, end)
     down = (RECOVERED_AT - OUTAGE_START).total_seconds() + (
-        REBOOTED_AT + timedelta(seconds=availability.BOOT_SETTLE_SECONDS)
+        REBOOTED_AT
+        + timedelta(seconds=availability.BOOT_SETTLE_SECONDS)
         - REBOOT_OUTAGE_START
     ).total_seconds()
     assert summary.outages == 2
@@ -148,7 +149,9 @@ def test_worst_case_allows_for_each_outage_starting_before_its_first_failed_chec
 
 
 def test_no_outages_is_fully_available():
-    summary = availability.summarize([], at("2026-12-06 00:00:00"), at("2026-12-07 00:00:00"))
+    summary = availability.summarize(
+        [], at("2026-12-06 00:00:00"), at("2026-12-07 00:00:00")
+    )
     assert summary.percent == 100.0
     assert summary.worst_case_percent == 100.0
 
@@ -177,9 +180,7 @@ def write_logs(tmp_path):
 
 def test_the_report_reads_plain_and_gzipped_logs(tmp_path, capsys):
     paths = write_logs(tmp_path)
-    code = availability.main(
-        [*map(str, paths), "--until", "2026-12-08 00:00:00"]
-    )
+    code = availability.main([*map(str, paths), "--until", "2026-12-08 00:00:00"])
     out = capsys.readouterr().out
     assert code == 0
     assert "2 outages (1 ended in a reboot)" in out
@@ -187,7 +188,11 @@ def test_the_report_reads_plain_and_gzipped_logs(tmp_path, capsys):
 
 
 def test_default_log_paths_list_the_oldest_rotation_first(tmp_path):
-    for name in ("network-watchdog.log", "network-watchdog.log.1.gz", "network-watchdog.log.2.gz"):
+    for name in (
+        "network-watchdog.log",
+        "network-watchdog.log.1.gz",
+        "network-watchdog.log.2.gz",
+    ):
         (tmp_path / name).touch()
     found = availability.default_log_paths(tmp_path)
     assert [p.name for p in found] == [
