@@ -32,7 +32,7 @@ Load the skill before working in its area, not just when something breaks. **MAN
 | Web app | [`label-web-app`](.claude/skills/label-web-app/SKILL.md) | Core Flask routes, `PendingStore`, talking to CUPS, or any test that stubs CUPS (`labelserver/app.py`, `labelserver/printing.py`) |
 | Link intake | [`url-link-intake`](.claude/skills/url-link-intake/SKILL.md) | Uploading by pasted link or dragged image, SSRF hardening, login-walled pages (`labelserver/urlfetch.py`) |
 | Mail intake | [`mail-intake`](.claude/skills/mail-intake/SKILL.md) | Uploading by email, IMAP polling, the mail history admin panel (`labelserver/mail*.py`, `admin.html`) |
-| Pi deployment | [`pi-deployment`](.claude/skills/pi-deployment/SKILL.md) | Installing, the hardware and network failure modes, tuning against real stock (`scripts/install.sh`, the systemd units) |
+| Pi deployment | [`pi-deployment`](.claude/skills/pi-deployment/SKILL.md) | Installing, the hardware and network failure modes, availability (`network-availability`), tuning against real stock (`scripts/install.sh`, the systemd units) |
 
 ## Git rules
 

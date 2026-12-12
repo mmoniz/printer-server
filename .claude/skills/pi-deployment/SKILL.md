@@ -1,15 +1,17 @@
 ---
 name: pi-deployment
-description: Installing and running the label server on the Raspberry Pi, plus the hardware failure modes this setup is prone to. Use this whenever you touch scripts/install.sh, the systemd units, the udev rules, scripts/testprint.sh, or diagnose "nothing prints", "the Pi vanished from the network", "can't ssh into the Pi", "the printer stopped responding", or labels coming out misaligned. Read this before adding a runtime dependency — the Pi 2 constrains what can be installed.
+description: Installing and running the label server on the Raspberry Pi, plus the hardware failure modes this setup is prone to. Use this whenever you touch scripts/install.sh, the systemd units, the udev rules, scripts/testprint.sh, or diagnose "nothing prints", "the Pi vanished from the network", "can't ssh into the Pi", "the printer stopped responding", or labels coming out misaligned. Also read it before handing the user any command that runs `sudo` on the Pi over ssh (installing, updating, rebooting). Read this before adding a runtime dependency — the Pi 2 constrains what can be installed.
 ---
-<!-- component-paths: scripts/install.sh scripts/airprint.sh scripts/testprint.sh scripts/network-watchdog.sh scripts/network-watchdog.logrotate scripts/network-watchdog.service scripts/network-watchdog.timer scripts/wifi-powersave-off.service scripts/99-labelprinter.rules scripts/avahi-hostname-stability.conf scripts/labelserver.service tests/test_network_watchdog.py tests/test_service_config.py tests/test_dependencies.py -->
+<!-- component-paths: scripts/install.sh scripts/airprint.sh scripts/testprint.sh scripts/network-watchdog.sh scripts/network-watchdog.logrotate scripts/network-watchdog.service scripts/network-watchdog.timer scripts/wifi-powersave-off.service scripts/99-labelprinter.rules scripts/avahi-hostname-stability.conf scripts/labelserver.service scripts/availability.py scripts/headless-boot.sh tests/test_network_watchdog.py tests/test_service_config.py tests/test_dependencies.py tests/test_availability.py tests/test_headless_boot.py -->
 
 # Deploying on the Pi
 
 ## Overview
 
-Target: Raspberry Pi 2 (armv7, 32-bit, 1 GB RAM), Raspberry Pi OS Lite
-Bookworm, USB wifi dongle, printer on USB.
+Target: Raspberry Pi 2 (armv7, 32-bit, 1 GB RAM), Raspberry Pi OS, USB wifi
+dongle, printer on USB. The deployed Pi runs Trixie (Debian 13) with Python
+3.13.5, checked over ssh on 2026-12-10, and was installed from the desktop
+image; `install.sh` makes it boot to the console.
 
 ```bash
 sudo ./scripts/install.sh
@@ -29,7 +31,9 @@ hardware and network failure modes. The queue and PPD it creates belong to
 Packages → `labelserver` system user (in `lpadmin`) → app to `/opt/labelserver`
 → filter and PPD into the CUPS directories → queue against the first USB
 printer found → CUPS LAN sharing → AirPrint record → systemd service → udev and
-wifi tweaks.
+wifi tweaks → the watchdogs → the `network-availability` report → a text-console
+boot target (`scripts/headless-boot.sh`; `HEADLESS=0` keeps the desktop, and it
+takes effect at the next boot).
 
 If no USB printer is detected it warns and continues, so the rest of the setup
 still completes. Plug the printer in and re-run.
@@ -81,6 +85,88 @@ journalctl -u labelserver -f
 curl -s localhost/healthz
 ```
 
+### Measuring availability
+
+`network-availability` (installed from `scripts/availability.py`) turns the
+network watchdog's log into an availability figure. The watchdog logs only
+trouble, so downtime is the time from each first failed check to the recovery
+or reboot line that ends it, and the rest of the window counts as up.
+
+```bash
+network-availability                    # every retained log (8 weeks)
+network-availability --days 7 --weekly  # the last week, one line per week
+network-availability --target 99        # exit 1 if the worst case misses it
+```
+
+- **Worst case.** An outage starts somewhere in the 3 minutes before its first
+  failed check, so the plain figure is optimistic by up to that much per outage.
+  The "worst case" adds it back, and `--target` is judged against it.
+- **What it can't see.** A hang that stops the watchdog too, and CUPS or the web
+  app being down while the network is up (TD-8). It measures the network layer.
+- **Logs copied off the Pi** take `--until 'YYYY-MM-DD HH:MM:SS'` so the window
+  doesn't run to your clock.
+- **The log lines are a contract.** `tests/test_availability.py` checks the
+  script still writes the three lines this parses, so rewording one in
+  `network-watchdog.sh` fails a test instead of silently reading as 100%.
+
+Baselines, to compare against: 2026-10-11 to 2026-12-10, 240 outages, 96.7%
+available (95.9% worst case); the 7 days to 2026-12-11, 96.3% (95.5% worst case).
+
+### Running commands on the Pi over ssh
+
+The Pi is `mike@label-printer-server.local` and the checkout is `~/printer-server`
+(confirmed 2026-12-11), so put both in the command. Never leave them as
+placeholders. Read-only commands need nothing special:
+`ssh mike@label-printer-server.local 'vcgencmd get_throttled'`.
+
+**`sudo` over a plain `ssh host '...'` fails.** ssh runs a remote command with no
+terminal, and sudo needs one to ask for a password: `sudo: a terminal is
+required to read the password`. It stopped
+`ssh mike@label-printer-server.local 'cd printer-server && git pull && sudo ./scripts/install.sh && sudo reboot'`
+on 2026-12-11. The `&&` meant nothing after it ran, so the install and the reboot
+never happened, but the `git pull` before it had. Don't hand the user a command
+of that form, and don't run one: you have no password, and you must not ask for
+one in chat or type one in.
+
+Use one of these two instead, and say that it will ask for the password.
+
+**A. Prompt once on the Mac and pass it to `sudo -S` (recommended).** One line, so
+it can be pasted or run as it stands:
+
+```bash
+printf 'sudo password on the Pi: '; read -rs PW; echo; ssh -n mike@label-printer-server.local 'cd printer-server && git pull' && printf '%s\n' "$PW" | ssh mike@label-printer-server.local "cd printer-server && sudo -S -p '' sh -c './scripts/install.sh && reboot'"; unset PW
+```
+
+- **It has to stay one line.** Pasted as several lines, the shell's `read` takes
+  the next line as the password.
+- **`read -rs` with no `-p`.** It works in bash and zsh. In zsh `read -p` reads
+  from a coprocess instead of printing a prompt, so the prompt is a separate
+  `printf`.
+- **The password never appears in arguments or shell history.** It sits in `PW`
+  for the length of the command, travels as stdin over the encrypted connection,
+  and `unset PW` drops it. `-p ''` stops sudo printing its own prompt.
+- **One `sudo` runs the install and the reboot,** so the password is read once and
+  nothing relies on a second `sudo` reusing it.
+- **`git pull` stays outside `sudo`,** so the checkout stays owned by `mike`.
+- **A wrong password stops it before the reboot.** The ssh session also ends when
+  `reboot` runs, so a closed-connection message and a non-zero exit are expected.
+
+**B. Type the password at sudo's own prompt.** `-t` gives the remote command a
+terminal, so sudo can ask. It's the simpler of the two and the password never
+enters a shell variable:
+
+```bash
+ssh -t mike@label-printer-server.local 'cd printer-server && git pull && sudo ./scripts/install.sh && sudo reboot'
+```
+
+After the reboot (about two minutes), confirm what the install changed. The boot
+target should read `multi-user.target`, and `network-availability` only exists
+once the install has run:
+
+```bash
+ssh mike@label-printer-server.local 'systemctl get-default; network-availability --days 1'
+```
+
 ### Verifying a fresh install
 
 1. `lpstat -p labels` — queue exists and is idle
@@ -116,6 +202,9 @@ Cheapest checks first, before assuming the worst:
      escalation entry has a snapshot (`ip addr`, `iw link`, `rfkill`, `dmesg`)
      captured at the moment it gave up, which usually shows whether the
      dongle actually lost association or something else was going on.
+   - `network-availability --days 7 --weekly` -- how often this happens, not
+     just that it did, and `vcgencmd get_throttled` -- anything but `0x0` means
+     the supply sagged (`0x50005` is under-voltage and throttled right now).
    - `systemctl status wifi-powersave-off network-watchdog.timer` — confirms
      both are actually active on this Pi. If either watchdog was added after
      the last `install.sh` run, it won't be running yet.
@@ -162,9 +251,24 @@ same code serves different stock.
 
 ## Gotchas
 
-### Five failure modes worth knowing about
+### Six failure modes worth knowing about
 
 These are the ones that cost an evening if you don't know them.
+
+**The Pi drops off the network several times a day, and power is the prime
+suspect.** From 2026-10-11 to 2026-12-10 the watchdog logged 240 outages (about
+4 a day, median 9 minutes, 101 ending in a reboot): 96.7% available, 95.9% worst
+case. `vcgencmd get_throttled` read `0x50005` (under-voltage and throttled right
+now) five minutes after a boot, and one 5.5 hour boot logged 602
+`Undervoltage detected!` lines at near-idle load, so the supply or cable sags.
+The same snapshots show the dongle (Edimax EW-7811Un, RTL8188CUS) losing its
+access point in 85% of them and timing out on authentication in 59%, while it
+hops among three mesh access points. Under-voltage is in 99% of snapshots but is
+near-constant, so the logs can't separate power from wifi roaming. Ethernet
+(`eth0`, the built-in port, currently unplugged) removes both causes, and a
+proper supply with a short cable removes the first. Check power with
+`vcgencmd get_throttled` (want `0x0`) and the effect with `network-availability`.
+The watchdogs only shorten each outage; they can't fix the cause (TD-6, TD-7).
 
 **The Pi disappears from the network after being idle.** USB wifi dongles sleep,
 and the link only comes back when something on the Pi sends traffic outward — so
@@ -237,10 +341,28 @@ things went quiet.
 
 Newest first. Don't delete entries. When a decision is replaced, mark it superseded.
 
+### 2026-12-11 — Commands that need sudo on the Pi are handed over in a form that works
+
+- **Context:** The command given to apply the headless-boot change, `ssh ... 'git pull && sudo ./scripts/install.sh && sudo reboot'`, stopped at the first `sudo` with "a terminal is required to read the password". It had been handed over without checking that it could run non-interactively.
+- **Decision:** A command that needs `sudo` on the Pi uses pattern A (a local prompt piped to `sudo -S`, recommended) or pattern B (`ssh -t`), both documented under "Running commands on the Pi over ssh", with the host and path filled in. The pattern-A mechanics were tested in zsh and bash against stubbed `ssh`, `sudo`, `git` and `reboot`, including a wrong password stopping before the reboot.
+- **Why:** The failure is silent about its cause until you read the last line, and the `&&` chain left the Pi half-updated. A pattern that prompts for the password itself needs no terminal on the remote side, and the password stays out of arguments and shell history.
+- **Alternatives considered:** Passwordless sudo for `install.sh` or for everything, which gives a compromised LAN machine root on the Pi. Putting the password in the command line, which leaves it in shell history and the process list.
+- **Status:** active
+
+### 2026-12-11 — Boot headless and measure availability; power and Ethernet deferred
+
+- **Context:** The Pi went unresponsive again on 2026-12-10, and the goal is more than 95% availability. Nothing measured availability. Its logs gave a baseline (see Gotchas): 96.7% over 60 days, about 4 outages a day, which reads as unreliable because each lands at a random moment and lasts 9 to 17 minutes. The Pi turned out to be on the desktop image (`lightdm`, PackageKit, colord, udisks2 all running; PackageKit spent 38 seconds refreshing its package cache during the outage), not the Lite image this skill described.
+- **Decision:** `install.sh` sets the boot target to `multi-user.target` through `scripts/headless-boot.sh` (next boot only, `HEADLESS=0` to keep the desktop), and installs `network-availability` so the goal is a number you can read. The skill, README and TD-2 now describe the Pi as it is (Trixie, Python 3.13.5).
+- **Why:** The desktop session is load a print server never uses, on a board whose supply is already sagging, and it's one switch rather than masking services one at a time (the session starts them over D-Bus). Booting without it is safe for wifi on this Pi: the connection's secret is system-stored (`psk-flags=0`, all users, autoconnect on, checked 2026-12-11), so nothing in a desktop session is needed to reconnect. With an agent-owned secret it would not be, so check that before running this on another Pi.
+- **Not done, on purpose:** Replacing the supply and cable and plugging in Ethernet, which Mike will try later and which are the likely real fix (TD-6). Tightening the watchdog's timings (TD-7), because wired makes them moot and they can't be tested against the real failure from here.
+- **Alternatives considered:** Masking PackageKit and the others individually. Measuring from another machine, which needs an always-on one on the LAN. Reporting the watchdog's own uptime ratio without the worst case, which hides that every outage starts before its first failed check.
+- **Status:** active
+
 ### 2026-10-05 — Keep the Pi on Python 3.11 (Bookworm) for now, and lock for CI only
 
 - **Context:** The standards audit (ENG-03, ENG-04, ENG-07) found no Python pin and no lockfile. Raspberry Pi OS Bookworm ships Python 3.11.2 and is now listed as Legacy, with Trixie (Python 3.13.5) available as a 32-bit Lite image. Python 3.11 gets security fixes until 2027-10 (devguide.python.org/versions, checked 2026-10-05). numpy 2.5 requires Python 3.12 or newer, so a 3.11 lock resolves numpy 2.4.
 - **Decision:** `.python-version` pins 3.11, `pyproject.toml` has `requires-python = ">=3.11"` and a `uv.lock`, and CI installs from the lock on that Python. `requirements.txt` remains what `install.sh` installs on the Pi. Moving to Trixie is logged as TD-2, not done here.
+- **Correction (2026-12-11):** The premise was wrong for the deployed Pi. It already runs Trixie with Python 3.13.5, so CI's 3.11 is not the interpreter the Pi runs. The pin stands until TD-2 is decided.
 - **Why:** CI should run the interpreter the Pi runs. A runtime upgrade would also need testing on the real Pi 2, which can't be done from CI.
 - **Alternatives considered:** Pinning 3.14 (the latest stable) to match a development machine, which tests a different interpreter than production. Locking `requirements.txt` with hashes, which would fight apt's numpy and Pillow.
 - **Status:** active
@@ -281,11 +403,11 @@ Newest first. Don't delete entries. When a decision is replaced, mark it superse
 
 A Pi 2 on wifi with a USB printer is cheap and fits the house, and the price is
 a pile of defensive wiring (watchdogs, power-save and autosuspend overrides)
-for hardware that fails quietly. We accept a runtime frozen to what Pi OS
-Bookworm ships, and a CI that tests the lockfile's versions rather than the
-Pi's apt ones. We'd reconsider if the Pi 2 can't run Trixie (TD-2), or if the
-wifi dongle's undervoltage drops (see the 2026-10-04 outage) point at replacing
-the power supply or moving to Ethernet.
+for hardware that fails quietly. We accept a CI whose Python (3.11) isn't the
+Pi's (3.13.5) and that tests the lockfile's versions rather than the Pi's apt
+ones (TD-2, TD-3). The wifi dongle's under-voltage drops (the 2026-10-04 and
+2026-12-10 outages) now point at moving to Ethernet and replacing the power
+supply; until then the watchdogs only shorten each outage (TD-6).
 
 ## Related
 
@@ -293,4 +415,4 @@ the power supply or moving to Ethernet.
 - `tspl-printer-protocol`: `scripts/testprint.sh --raw` bypasses CUPS to test the printer.
 - `mail-intake`: the data directory, `mail.env`, and why the unit uses `ProtectSystem=full`.
 - `label-web-app`: why the service runs one gunicorn worker.
-- TECH-DEBT.md: TD-2 (Python and Bookworm), TD-3 (CI versus the Pi's apt versions).
+- TECH-DEBT.md: TD-2 (CI's Python versus the Pi's), TD-3 (CI versus the Pi's apt versions), TD-6 to TD-8 (the outages, slow recovery, network-only measurement).

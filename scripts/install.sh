@@ -218,6 +218,15 @@ install -m 644 "$REPO_DIR/scripts/network-watchdog.logrotate" /etc/logrotate.d/n
 systemctl daemon-reload
 systemctl enable --now network-watchdog.timer
 
+# How often the watchdog's log says the network was up: `network-availability`.
+install -m 755 "$REPO_DIR/scripts/availability.py" /usr/local/bin/network-availability
+
+# A print server has no use for the desktop session's panel, PackageKit, colord
+# and udisks2, and each costs memory and supply current on a Pi 2. Takes effect
+# at the next boot. HEADLESS=0 keeps the desktop.
+say "Booting to a text console"
+HEADLESS="${HEADLESS:-1}" "$REPO_DIR/scripts/headless-boot.sh"
+
 # --- done ----------------------------------------------------------------
 HOSTNAME_SHORT="$(hostname -s)"
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
